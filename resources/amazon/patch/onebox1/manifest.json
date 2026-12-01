@@ -1,7 +1,7 @@
 {
-  "patchRevision": 6,
+  "patchRevision": 7,
   "route": "onebox1",
   "sourceUrl": "https://cloudfront.xp-assets.aiv-cdn.net/family/lg/ATVUnfPlayerBundle-1.0/onebox1/js/ATVUnfPlayerBundle.js",
-  "sourceSha256": "2cc316691885d603ede0e0a5df1728d1d6aef00ba0864dbff5a11b21e73f7131",
-  "patchedSha256": "ff9095c9f3c5f6cc22661f2b138c6ada0df482a27312eb83bea093590a9ec242"
+  "sourceSha256": "aa89b6d77351723f08ff70715800f5249195e9c30e43a5260be437931769a4f2",
+  "patchedSha256": "1d0c6bfb4301d2300b38a370f718b4bb5f1f6dbb92bc31ba8dfdc08994e5b90f"
 }

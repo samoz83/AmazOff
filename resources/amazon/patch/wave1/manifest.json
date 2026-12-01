@@ -1,7 +1,7 @@
 {
-  "patchRevision": 6,
+  "patchRevision": 7,
   "route": "wave1",
   "sourceUrl": "https://cloudfront.xp-assets.aiv-cdn.net/family/lg/ATVUnfPlayerBundle-1.0/wave1/js/ATVUnfPlayerBundle.js",
-  "sourceSha256": "99ffcd6a665d57065a9c711c62bd4036c38df0e6a483d33d4781112e36812078",
-  "patchedSha256": "d55914cc8ac70698847108218fbc62bfde3a2a5b2ec230ee05ee13051ce36ade"
+  "sourceSha256": "aa89b6d77351723f08ff70715800f5249195e9c30e43a5260be437931769a4f2",
+  "patchedSha256": "1d0c6bfb4301d2300b38a370f718b4bb5f1f6dbb92bc31ba8dfdc08994e5b90f"
 }

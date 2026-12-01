@@ -91,7 +91,7 @@ patch(
   "live pre-rolls",
   new RegExp(`(!0===${ID}(?:\\.${ID})*\\.showLivePreRolls\\.enabled)`),
   "$1&&!__HOMEBREW_NOADS",
-  5
+  7
 );
 
 // Telemetry: no-op the analytics sinks only. Every one is fire-and-forget (callers
@@ -121,7 +121,7 @@ new Function(source); // syntax check
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(path.join(outDir, "ATVUnfPlayerBundle.js"), source);
 const manifest = {
-  patchRevision: 6,
+  patchRevision: 7,
   route,
   sourceUrl,
   sourceSha256,
