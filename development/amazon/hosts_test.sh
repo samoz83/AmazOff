@@ -156,4 +156,13 @@ echo stock >"$TARGET_CONF_LOVEFILM"; echo stock >"$TARGET_CHUNK_LOVEFILM"
 ( do_patch_lovefilm ) >/dev/null && is_lovefilm_patched || fail "lovefilm not patched"
 [ "$(cat "$TARGET_CHUNK_LOVEFILM.bak")" = stock ] || fail "lovefilm backup missing"
 
+# #20: the Ignition app under the amazon id. Start must fail, not report a deferred pin, and Stop
+# must remove the goproxy CA that 0.2.3 pinned into its ca-certs.
+rm -rf "$TARGET_DIR/bin" "$UPPER_CERT_DIR"
+mkdir -p "$TARGET_CERT_DIR_LOVEFILM" && echo goproxy >"$TARGET_CERT_DIR_LOVEFILM/$OLD_CERT_NAME"
+! ( do_patch ) >/dev/null || fail "Start went on with the Ignition app"
+! cert_ok || fail "Ignition app counted as a deferred CA pin"
+( do_unpatch ) >/dev/null
+[ ! -f "$TARGET_CERT_DIR_LOVEFILM/$OLD_CERT_NAME" ] || fail "Stop left the goproxy CA in the Ignition ca-certs"
+
 echo "hosts_test: ok"

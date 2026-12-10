@@ -35,6 +35,7 @@ Version 0.3.6, compared with upstream 0.2.3:
 - Start, Stop and **Details** work on firmware that enforces Luna service API group permissions, such as webOS 11.2. AmazOff now declares Homebrew Channel's service group in `appinfo.json`. Before, these buttons failed with `Denied method call "exec" for category "/"`. From [upstream PR #19](https://github.com/azoffshowy/AmazOff/pull/19) by hs3387.
 - The log and the monitor report a failed hosts write as a failure. Before, they logged success either way. Reported in PR #3 by simon-lee-1.
 - Autostart saves its output in `/tmp/patcher/autostart.log`, and **Details** shows it. Before, the next status check erased the log of the boot run, so a failed autostart left no trace.
+- On webOS 3 TVs that have the older Prime Video (the Ignition app) installed as `amazon`, Start now fails and says this app isn't supported yet. Before, it showed *running* while ads still played, as reported in #20. Stop also removes the goproxy CA that 0.2.3 copied into that app's `ca-certs`.
 
 **Updated**
 - nginx 1.30.6 with OpenSSL 3.5.9, replacing nginx 1.26.0 with OpenSSL 1.1.1w. OpenSSL 1.1.1 has had no free security fixes since September 2023.

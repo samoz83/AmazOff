@@ -14,10 +14,16 @@ HOST_ENTRY_V6="::1 cloudfront.xp-assets.aiv-cdn.net"
 # layer. The path comes from upstream PR #18, seen on one webOS 11.2 TV. Code that uses it checks it exists.
 UPPER_CERT_DIR="/media/data/data/$TARGET_APP_NAME/bin/certs"
 
+# Older Prime Video (Ignition/Stark, webOS 3) can be installed under the amazon id too. It has no
+# bin/certs and never loads the player bundle that nginx serves, so the network patch can't reach it (#20).
+ignition_app() {
+  [ -f "$TARGET_CHUNK_LOVEFILM" ] && [ ! -d "$TARGET_CERT_DIR" ]
+}
+
 # True when there is nowhere to pin the CA yet. bin/certs is missing while the webOS 11 overlay is
 # unmounted, for example at boot, and during an app update. The monitor pins the CA once it's back.
 cert_deferred() {
-  [ ! -d "$TARGET_CERT_DIR" ] && [ ! -d "$UPPER_CERT_DIR" ]
+  [ ! -d "$TARGET_CERT_DIR" ] && [ ! -d "$UPPER_CERT_DIR" ] && ! ignition_app
 }
 
 # Returns 1 only when pinning fails. With nowhere to pin yet it returns 0, so Start goes on and the monitor pins later.
@@ -186,6 +192,7 @@ $c"
 do_patch() {
   require_root
   log "patching target=$TARGET_DIR"
+  ignition_app && { log "ERROR: this Prime Video is the older Ignition app, which AmazOff's amazon patch doesn't support yet"; return 1; }
   patch_default_conf
   patch_cert_pin || return 1
   patch_hosts
@@ -241,6 +248,8 @@ do_unpatch() {
   rm -f "$TARGET_CERT_DIR/$CERT_NAME" "$TARGET_CERT_DIR/$OLD_CERT_NAME" 2>/dev/null || true
   # Only while unmounted: changing the upper layer under a mounted overlay is undefined.
   [ -d "$TARGET_CERT_DIR" ] || rm -f "$UPPER_CERT_DIR/$CERT_NAME" "$UPPER_CERT_DIR/$OLD_CERT_NAME" 2>/dev/null
+  # AmazOff <= 0.2.3 pinned the goproxy CA here when the amazon app had no bin/certs (#20).
+  rm -f "$TARGET_CERT_DIR_LOVEFILM/$OLD_CERT_NAME" 2>/dev/null
   log "removed Cert pinning"
   if [ -f "$TARGET_DIR/default_config.json.bak" ]; then
     # AmazOff <= 0.2.5 wrote disable-ssl-cert (turns off TLS checks app-wide); a .bak taken after that keeps it.
@@ -264,7 +273,9 @@ patch_status_log() {
     [ -f "$m" ] && log "$(manifest_field "$m" route): source $(manifest_field "$m" sourceSha256) patched $(manifest_field "$m" patchedSha256)"
   done
   if [ "$TARGET_APP_NAME" = "$APP_NAME_AMAZON" ]; then
-    if cert_pinned; then
+    if ignition_app; then
+      log "WARNING: this Prime Video is the older Ignition app, which AmazOff's amazon patch doesn't support yet"
+    elif cert_pinned; then
       log "CA in place"
     elif cert_deferred; then
       log "CA waiting: $TARGET_CERT_DIR isn't there (webOS 11 with Prime Video closed, or an app update). The monitor adds it when it appears."
