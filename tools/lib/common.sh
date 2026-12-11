@@ -37,6 +37,15 @@ else
 fi
 
 TARGET_DIR="$TARGET_BASE_DIR/$TARGET_APP_NAME"
+# amazon: nginx serves a patched player bundle. lovefilm: AmazOff's chunk replaces the app's.
+METHOD="$TARGET_APP_NAME"
+# The older Ignition app (webOS 3) can be installed as amazon too, and it never loads the bundle
+# nginx serves. AmazOff edits that app's own chunk instead (#20).
+if [ "$METHOD" = "$APP_NAME_AMAZON" ] && [ ! -d "$TARGET_DIR/bin/certs" ] &&
+  [ -f "$TARGET_DIR/plugins/com.amazon.ignition.app.stark/var/chunks-cache/chunk-0.js" ]; then
+    METHOD="ignition"
+    TOASTFIX="-a \"$APP_ID\""
+fi
 PATCHER_BASE_DIR="/media/developer/apps/usr/palm/applications/$APP_ID"
 PATCHER_RESOURCES_DIR="$PATCHER_BASE_DIR/resources/$TARGET_APP_NAME"
 LOG_MON="$LOGS_BASE_DIR/monitor.log"
