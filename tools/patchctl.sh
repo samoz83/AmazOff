@@ -9,8 +9,9 @@ require_root
 
 SERVICESTATE="unknown"
 setServiceState(){
-  if [ "$TARGET_APP_NAME" = "$APP_NAME_LOVEFILM" ]; then
-    if is_lovefilm_patched; then
+  if [ "$METHOD" != "$APP_NAME_AMAZON" ]; then
+    if { [ "$METHOD" = ignition ] && is_ignition_patched; } ||
+      { [ "$METHOD" = "$APP_NAME_LOVEFILM" ] && is_lovefilm_patched; }; then
       SERVICESTATE="running"
     elif [ "${1:-}" = "start" ]; then
       SERVICESTATE="error"
@@ -44,7 +45,9 @@ printState(){
 case "$1" in
   start)
     : > "$LOG"
-    if [ "$TARGET_APP_NAME" = "$APP_NAME_LOVEFILM" ]; then
+    if [ "$METHOD" = ignition ]; then
+      ( do_patch_ignition ) >/dev/null
+    elif [ "$METHOD" = "$APP_NAME_LOVEFILM" ]; then
       do_patch_lovefilm
     else
       log "starting network inject"
@@ -59,7 +62,9 @@ case "$1" in
     ;;
   stop)
     : > "$LOG"
-    if [ "$TARGET_APP_NAME" = "$APP_NAME_LOVEFILM" ]; then
+    if [ "$METHOD" = ignition ]; then
+      ( do_unpatch_ignition ) >/dev/null && log "Stop successful"
+    elif [ "$METHOD" = "$APP_NAME_LOVEFILM" ]; then
       do_unpatch_lovefilm
     else
       log "stopping network inject"
@@ -103,7 +108,9 @@ setServiceState "${1:-}"
 setAutostartState
 printState
 if [ "$SERVICESTATE" = "error" ];then
-  if [ "$TARGET_APP_NAME" = "$APP_NAME_LOVEFILM" ]; then
+  if [ "$METHOD" = ignition ]; then
+    ( do_unpatch_ignition ) >/dev/null
+  elif [ "$METHOD" = "$APP_NAME_LOVEFILM" ]; then
     do_unpatch_lovefilm
   else
     #recover partial start; subshell so a die can't print after the JSON

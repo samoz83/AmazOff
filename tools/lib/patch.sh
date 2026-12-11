@@ -14,10 +14,8 @@ HOST_ENTRY_V6="::1 cloudfront.xp-assets.aiv-cdn.net"
 # layer. The path comes from upstream PR #18, seen on one webOS 11.2 TV. Code that uses it checks it exists.
 UPPER_CERT_DIR="/media/data/data/$TARGET_APP_NAME/bin/certs"
 
-# Older Prime Video (Ignition/Stark, webOS 3) can be installed under the amazon id too. It has no
-# bin/certs and never loads the player bundle that nginx serves, so the network patch can't reach it (#20).
 ignition_app() {
-  [ -f "$TARGET_CHUNK_LOVEFILM" ] && [ ! -d "$TARGET_CERT_DIR" ]
+  [ "$METHOD" = "ignition" ]
 }
 
 # True when there is nowhere to pin the CA yet. bin/certs is missing while the webOS 11 overlay is
@@ -192,7 +190,7 @@ $c"
 do_patch() {
   require_root
   log "patching target=$TARGET_DIR"
-  ignition_app && { log "ERROR: this Prime Video is the older Ignition app, which AmazOff's amazon patch doesn't support yet"; return 1; }
+  ignition_app && { log "ERROR: the network patch doesn't apply to the older Ignition app; use Start"; return 1; }
   patch_default_conf
   patch_cert_pin || return 1
   patch_hosts
@@ -238,6 +236,71 @@ do_unpatch_lovefilm() {
   log "Successfully unpatched"
 }
 
+# The Ignition app installed as amazon (#20). Start edits the app's own chunk, so it works across
+# app versions while the anchor stays. Stop removes exactly what Start inserted, so no backup is kept.
+IGN_MARK='/*amazoff*/'
+IGN_FLAG='--no-script-signature-validation'   # the app rejects a chunk that no longer matches Amazon's signature
+# Where the player parses the playback resource: delete its ad list before the player reads it.
+IGN_RE='\([A-Za-z_$][A-Za-z0-9_$]*\)\.errorsByResource=\([A-Za-z_$][A-Za-z0-9_$]*\)\.convertResourceExceptions(\1\.errorsByResource)'
+
+ignition_chunk_patched() { grep -qF "$IGN_MARK" "$TARGET_CHUNK_LOVEFILM" 2>/dev/null; }
+is_ignition_patched() {
+  ignition_chunk_patched && grep -qxF -- "$IGN_FLAG" "$TARGET_CONF_LOVEFILM" 2>/dev/null
+}
+
+# Writes the output of "$@" (which reads $f) back into $f, keeping its owner and mode.
+rewrite_file() {
+  f="$1"; shift
+  tmp="$(mktemp)" || return 1
+  "$@" "$f" >"$tmp" && cat "$tmp" >"$f"
+  rc=$?; rm -f "$tmp"; return $rc
+}
+
+do_patch_ignition() {
+  require_root
+  log "patching target=$TARGET_DIR (Ignition app)"
+  for f in "$TARGET_CHUNK_LOVEFILM" "$TARGET_CONF_LOVEFILM"; do
+    [ -f "$f" ] || die "Missing $f"
+  done
+  if ignition_chunk_patched; then
+    log "chunk already patched"
+  else
+    tmp="$(mktemp)" || return 1
+    sed "s/$IGN_RE/\/*amazoff*\/delete \1.cuepointPlaylist,&/g" "$TARGET_CHUNK_LOVEFILM" >"$tmp"
+    n="$(awk '{ n += gsub(/\/\*amazoff\*\//, "") } END { print n + 0 }' "$tmp")"
+    if [ "$n" != 1 ]; then
+      rm -f "$tmp"
+      log "ERROR: this Prime Video's player doesn't match the patch ($n matches, want 1); nothing changed"
+      return 1
+    fi
+    cat "$tmp" >"$TARGET_CHUNK_LOVEFILM" || { rm -f "$tmp"; return 1; }
+    rm -f "$tmp"
+    log "patched chunk"
+  fi
+  if ! grep -qxF -- "$IGN_FLAG" "$TARGET_CONF_LOVEFILM"; then
+    # Ignition reads one argument per line, so don't glue the flag onto a last line without a newline.
+    [ -z "$(tail -c 1 "$TARGET_CONF_LOVEFILM")" ] || echo >>"$TARGET_CONF_LOVEFILM"
+    echo "$IGN_FLAG" >>"$TARGET_CONF_LOVEFILM" || return 1
+    log "turned off script signature validation"
+  fi
+  log "Successfully patched"
+}
+
+do_unpatch_ignition() {
+  require_root
+  log "unpatch started: target=$TARGET_DIR (Ignition app)"
+  if ignition_chunk_patched; then
+    rewrite_file "$TARGET_CHUNK_LOVEFILM" sed 's/\/\*amazoff\*\/delete [A-Za-z0-9_$]*\.cuepointPlaylist,//g' &&
+      log "restored chunk" || log "WARNING: could not restore $TARGET_CHUNK_LOVEFILM"
+  fi
+  if grep -qxF -- "$IGN_FLAG" "$TARGET_CONF_LOVEFILM" 2>/dev/null; then
+    rewrite_file "$TARGET_CONF_LOVEFILM" awk -v l="$IGN_FLAG" '$0 != l' &&
+      log "turned script signature validation back on" || log "WARNING: could not restore $TARGET_CONF_LOVEFILM"
+  fi
+  # Leftovers of the network patch, which 0.2.3 to 0.3.6 applied to this app.
+  do_unpatch
+}
+
 is_lovefilm_patched() {
   cmp -s "$TARGET_CHUNK_LOVEFILM" "$PATCHER_RESOURCES_DIR/patch/chunk-0.js"
 }
@@ -274,7 +337,7 @@ patch_status_log() {
   done
   if [ "$TARGET_APP_NAME" = "$APP_NAME_AMAZON" ]; then
     if ignition_app; then
-      log "WARNING: this Prime Video is the older Ignition app, which AmazOff's amazon patch doesn't support yet"
+      log "Ignition app: chunk $(ignition_chunk_patched && echo patched || echo unpatched), signature validation $(grep -qxF -- "$IGN_FLAG" "$TARGET_CONF_LOVEFILM" && echo off || echo on)"
     elif cert_pinned; then
       log "CA in place"
     elif cert_deferred; then
@@ -288,7 +351,7 @@ patch_status_log() {
     log "Last autostart at boot:
 $(cat "$BASE/autostart.log")"
   fi
-  hosts_patched || log "WARNING: hosts override missing; another tool may have rewritten hosts. Press Start again."
+  [ "$METHOD" != "$APP_NAME_AMAZON" ] || hosts_patched || log "WARNING: hosts override missing; another tool may have rewritten hosts. Press Start again."
   warn_hosts_conflicts
   log "--------"
   log "$HOSTS_SYSTEM:

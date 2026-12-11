@@ -6,7 +6,7 @@ ROOT_DIR="$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 
-CERT_DIR="$T" TARGET_DIR="$T" TARGET_APP_NAME=amazon
+CERT_DIR="$T" TARGET_DIR="$T" TARGET_APP_NAME=amazon METHOD=amazon APP_NAME_AMAZON=amazon
 echo ours >"$T/ca.0"   # CERT_NAME comes from this when patch.sh is sourced
 log() { :; }
 die() { echo "die: $*"; exit 1; }
@@ -156,13 +156,38 @@ echo stock >"$TARGET_CONF_LOVEFILM"; echo stock >"$TARGET_CHUNK_LOVEFILM"
 ( do_patch_lovefilm ) >/dev/null && is_lovefilm_patched || fail "lovefilm not patched"
 [ "$(cat "$TARGET_CHUNK_LOVEFILM.bak")" = stock ] || fail "lovefilm backup missing"
 
-# #20: the Ignition app under the amazon id. Start must fail, not report a deferred pin, and Stop
-# must remove the goproxy CA that 0.2.3 pinned into its ca-certs.
+# #20: the Ignition app installed as amazon. The network patch must refuse it, the CA must not count
+# as deferred, and Stop must remove the goproxy CA that 0.2.3 pinned into its ca-certs.
+METHOD=ignition
 rm -rf "$TARGET_DIR/bin" "$UPPER_CERT_DIR"
 mkdir -p "$TARGET_CERT_DIR_LOVEFILM" && echo goproxy >"$TARGET_CERT_DIR_LOVEFILM/$OLD_CERT_NAME"
-! ( do_patch ) >/dev/null || fail "Start went on with the Ignition app"
+! ( do_patch ) >/dev/null || fail "network patch went on with the Ignition app"
 ! cert_ok || fail "Ignition app counted as a deferred CA pin"
-( do_unpatch ) >/dev/null
+
+# Start edits the app's own chunk. Two builds name the parsed response differently.
+for v in 'o dt' '$a _l'; do
+  set -- $v
+  stock="x;try{if($1=JSON.parse(r),!Ke()($1.error)){return}$1.errorsByResource=$2.convertResourceExceptions($1.errorsByResource),y}"
+  printf '%s\n' "$stock" >"$TARGET_CHUNK_LOVEFILM"
+  printf '%s' "--plugin=com.amazon.ignition.app.stark" >"$TARGET_CONF_LOVEFILM"   # no final newline
+  ( do_patch_ignition ) >/dev/null && is_ignition_patched || fail "Ignition not patched ($1)"
+  ( do_patch_ignition ) >/dev/null || fail "second Start failed ($1)"
+  [ "$(cat "$TARGET_CHUNK_LOVEFILM")" = "x;try{if($1=JSON.parse(r),!Ke()($1.error)){return}/*amazoff*/delete $1.cuepointPlaylist,$1.errorsByResource=$2.convertResourceExceptions($1.errorsByResource),y}" ] ||
+    fail "chunk edit wrong or repeated ($1): $(cat "$TARGET_CHUNK_LOVEFILM")"
+  [ "$(cat "$TARGET_CONF_LOVEFILM")" = "--plugin=com.amazon.ignition.app.stark
+$IGN_FLAG" ] || fail "config wrong ($1): $(cat "$TARGET_CONF_LOVEFILM")"
+  ( do_unpatch_ignition ) >/dev/null
+  [ "$(cat "$TARGET_CHUNK_LOVEFILM")" = "$stock" ] || fail "Stop didn't restore the chunk ($1)"
+  [ "$(cat "$TARGET_CONF_LOVEFILM")" = "--plugin=com.amazon.ignition.app.stark" ] || fail "Stop didn't restore the config ($1)"
+  ! is_ignition_patched || fail "patched after Stop ($1)"
+done
 [ ! -f "$TARGET_CERT_DIR_LOVEFILM/$OLD_CERT_NAME" ] || fail "Stop left the goproxy CA in the Ignition ca-certs"
+
+# A build without the anchor, or with it twice, stays untouched.
+for stock in "x;nothing here" "$stock$stock"; do
+  printf '%s\n' "$stock" >"$TARGET_CHUNK_LOVEFILM"
+  ! ( do_patch_ignition ) >/dev/null || fail "Start went on with $(echo "$stock" | head -c 20)"
+  [ "$(cat "$TARGET_CHUNK_LOVEFILM")" = "$stock" ] || fail "unmatched chunk changed"
+done
 
 echo "hosts_test: ok"
