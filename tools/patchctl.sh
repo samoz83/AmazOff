@@ -15,6 +15,8 @@ setServiceState(){
       SERVICESTATE="running"
     elif [ "${1:-}" = "start" ]; then
       SERVICESTATE="error"
+    elif [ "$METHOD" = ignition ] && { ignition_chunk_patched || ignition_flag_on; }; then
+      SERVICESTATE="running"   # half patched, e.g. after an app update: offer Stop, Details explains
     else
       SERVICESTATE="stopped"
     fi

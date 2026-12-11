@@ -6,7 +6,7 @@ ROOT_DIR="$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 
-CERT_DIR="$T" TARGET_DIR="$T" TARGET_APP_NAME=amazon METHOD=amazon APP_NAME_AMAZON=amazon
+CERT_DIR="$T" TARGET_DIR="$T" TARGET_APP_NAME=amazon METHOD=amazon APP_NAME_AMAZON=amazon APP_NAME_LOVEFILM=lovefilm
 echo ours >"$T/ca.0"   # CERT_NAME comes from this when patch.sh is sourced
 log() { :; }
 die() { echo "die: $*"; exit 1; }
@@ -164,16 +164,19 @@ mkdir -p "$TARGET_CERT_DIR_LOVEFILM" && echo goproxy >"$TARGET_CERT_DIR_LOVEFILM
 ! ( do_patch ) >/dev/null || fail "network patch went on with the Ignition app"
 ! cert_ok || fail "Ignition app counted as a deferred CA pin"
 
-# Start edits the app's own chunk. Two builds name the parsed response differently.
-for v in 'o dt' '$a _l'; do
+# Start edits the app's own chunk. Two builds name things differently, and only the newer one
+# checks isCuepointPlaylistRequested before the error report.
+for v in 'o dt Ct this.isCuepointPlaylistRequested&&' '$a _l _t '; do
   set -- $v
-  stock="x;try{if($1=JSON.parse(r),!Ke()($1.error)){return}$1.errorsByResource=$2.convertResourceExceptions($1.errorsByResource),y}"
+  stock="x;try{if($1=JSON.parse(r),!Ke()($1.error)){return}$1.errorsByResource=$2.convertResourceExceptions($1.errorsByResource),y};case 3:this.videoMaterialType===$3.g.Feature&&${4:-}(re.error(\"cuepointPlaylist is requested but encodedManifest was not returned by PRS\"),n.label=4"
+  want="x;try{if($1=JSON.parse(r),!Ke()($1.error)){return}/*amazoff*/delete $1.cuepointPlaylist,$1.errorsByResource=$2.convertResourceExceptions($1.errorsByResource),y};case 3:/*amazoff:nometric*/!1&&this.videoMaterialType===$3.g.Feature&&${4:-}(re.error(\"cuepointPlaylist is requested but encodedManifest was not returned by PRS\"),n.label=4"
   printf '%s\n' "$stock" >"$TARGET_CHUNK_LOVEFILM"
   printf '%s' "--plugin=com.amazon.ignition.app.stark" >"$TARGET_CONF_LOVEFILM"   # no final newline
+  echo goproxy >"$TARGET_CERT_DIR_LOVEFILM/$OLD_CERT_NAME"
   ( do_patch_ignition ) >/dev/null && is_ignition_patched || fail "Ignition not patched ($1)"
+  [ ! -f "$TARGET_CERT_DIR_LOVEFILM/$OLD_CERT_NAME" ] || fail "Start left the goproxy CA ($1)"
   ( do_patch_ignition ) >/dev/null || fail "second Start failed ($1)"
-  [ "$(cat "$TARGET_CHUNK_LOVEFILM")" = "x;try{if($1=JSON.parse(r),!Ke()($1.error)){return}/*amazoff*/delete $1.cuepointPlaylist,$1.errorsByResource=$2.convertResourceExceptions($1.errorsByResource),y}" ] ||
-    fail "chunk edit wrong or repeated ($1): $(cat "$TARGET_CHUNK_LOVEFILM")"
+  [ "$(cat "$TARGET_CHUNK_LOVEFILM")" = "$want" ] || fail "chunk edit wrong or repeated ($1): $(cat "$TARGET_CHUNK_LOVEFILM")"
   [ "$(cat "$TARGET_CONF_LOVEFILM")" = "--plugin=com.amazon.ignition.app.stark
 $IGN_FLAG" ] || fail "config wrong ($1): $(cat "$TARGET_CONF_LOVEFILM")"
   ( do_unpatch_ignition ) >/dev/null
@@ -181,7 +184,15 @@ $IGN_FLAG" ] || fail "config wrong ($1): $(cat "$TARGET_CONF_LOVEFILM")"
   [ "$(cat "$TARGET_CONF_LOVEFILM")" = "--plugin=com.amazon.ignition.app.stark" ] || fail "Stop didn't restore the config ($1)"
   ! is_ignition_patched || fail "patched after Stop ($1)"
 done
-[ ! -f "$TARGET_CERT_DIR_LOVEFILM/$OLD_CERT_NAME" ] || fail "Stop left the goproxy CA in the Ignition ca-certs"
+
+# Without the error-report anchor, Start still removes the ad list.
+stock='o.errorsByResource=dt.convertResourceExceptions(o.errorsByResource)'
+printf '%s\n' "$stock" >"$TARGET_CHUNK_LOVEFILM"
+( do_patch_ignition ) >/dev/null && is_ignition_patched || fail "Start needs the error-report anchor"
+# Any Stop turns validation back on, even one that took the network path after detection changed.
+METHOD=amazon; ( do_unpatch ) >/dev/null; METHOD=ignition
+! ignition_flag_on || fail "network Stop left signature validation off"
+( do_unpatch_ignition ) >/dev/null
 
 # A build without the anchor, or with it twice, stays untouched.
 for stock in "x;nothing here" "$stock$stock"; do
@@ -189,5 +200,11 @@ for stock in "x;nothing here" "$stock$stock"; do
   ! ( do_patch_ignition ) >/dev/null || fail "Start went on with $(echo "$stock" | head -c 20)"
   [ "$(cat "$TARGET_CHUNK_LOVEFILM")" = "$stock" ] || fail "unmatched chunk changed"
 done
+
+# Root doesn't write through a link the app's user planted.
+echo keep >"$T/victim"; mv "$TARGET_CONF_LOVEFILM" "$T/conf"; ln -s "$T/victim" "$TARGET_CONF_LOVEFILM"
+printf '%s\n' "$stock" >"$TARGET_CHUNK_LOVEFILM"
+! ( do_patch_ignition ) >/dev/null && [ "$(cat "$T/victim")" = keep ] || fail "Start wrote through a symlinked config"
+rm "$TARGET_CONF_LOVEFILM"; mv "$T/conf" "$TARGET_CONF_LOVEFILM"
 
 echo "hosts_test: ok"

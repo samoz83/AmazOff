@@ -42,7 +42,7 @@ METHOD="$TARGET_APP_NAME"
 # The older Ignition app (webOS 3) can be installed as amazon too, and it never loads the bundle
 # nginx serves. AmazOff edits that app's own chunk instead (#20).
 if [ "$METHOD" = "$APP_NAME_AMAZON" ] && [ ! -d "$TARGET_DIR/bin/certs" ] &&
-  [ -f "$TARGET_DIR/plugins/com.amazon.ignition.app.stark/var/chunks-cache/chunk-0.js" ]; then
+  [ -d "$TARGET_DIR/plugins/com.amazon.ignition.app.stark" ]; then
     METHOD="ignition"
     TOASTFIX="-a \"$APP_ID\""
 fi
