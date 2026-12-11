@@ -1,12 +1,12 @@
 #!/bin/sh
 # Tests the hosts-file and CA pin helpers in tools/lib/patch.sh against a temp tree. Run from anywhere.
-set -eu
+set -e -u   # not -eu: busybox before 1.20 rejects combined flags
 
 ROOT_DIR="$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)"
-T="$(mktemp -d)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/amazoff.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 
-CERT_DIR="$T" TARGET_DIR="$T" TARGET_APP_NAME=amazon
+CERT_DIR="$T" TARGET_DIR="$T" TARGET_APP_NAME=amazon METHOD=amazon APP_NAME_AMAZON=amazon APP_NAME_LOVEFILM=lovefilm
 echo ours >"$T/ca.0"   # CERT_NAME comes from this when patch.sh is sourced
 log() { :; }
 die() { echo "die: $*"; exit 1; }
@@ -27,9 +27,9 @@ before="$(cat "$HOSTS_SYSTEM")"
 patch_hosts
 patch_hosts
 hosts_patched || fail "entry missing after patch"
-[ "$(grep -cxF "$HOST_ENTRY" "$HOSTS_SYSTEM")" = 1 ] || fail "patch is not idempotent"
-grep -qxF "$HOST_ENTRY_V6" "$HOSTS_JAIL" || fail "v6 entry missing in new jail file"
-grep -vxF "$HOST_ENTRY_V6" "$HOSTS_JAIL" >"$T/j" && cat "$T/j" >"$HOSTS_JAIL"
+[ "$(awk -v l="$HOST_ENTRY" '$0 == l { n++ } END { print n + 0 }' "$HOSTS_SYSTEM")" = 1 ] || fail "patch is not idempotent"
+has_line "$HOSTS_JAIL" "$HOST_ENTRY_V6" || fail "v6 entry missing in new jail file"
+awk -v l="$HOST_ENTRY_V6" '$0 != l' "$HOSTS_JAIL" >"$T/j" && cat "$T/j" >"$HOSTS_JAIL"
 ! hosts_patched || fail "patched state accepted without the v6 entry"
 patch_hosts
 hosts_patched || fail "v6 entry not restored"
@@ -63,7 +63,7 @@ unpatch_hosts
 mount() { return 1; }
 chmod a-w "$HOSTS_SYSTEM"
 ( patch_hosts ) || fail "patch died when the mount failed"
-grep -qxF "$HOST_ENTRY" "$HOSTS_JAIL" || fail "jail not patched when the mount failed"
+has_line "$HOSTS_JAIL" "$HOST_ENTRY" || fail "jail not patched when the mount failed"
 chmod u+w "$HOSTS_SYSTEM"
 
 # CA pin. webOS 11 at boot: no bin/certs and no overlay upper dir. Start must not die, and the
@@ -130,7 +130,7 @@ rm -f "$T/default_config.json.bak"; echo stock >"$T/default_config.json"
   umount() { cp "$1/etc/hosts" "$T/hidden" && rm -r "$1/etc" && : >"$T/released"; }
   # No table mounted over /etc/hosts: nothing hidden to clean.
   unpatch_rootfs_hosts
-  grep -qxF "$HOST_ENTRY" "$T/hidden" || fail "rootfs hosts changed with no bind mount"
+  has_line "$T/hidden" "$HOST_ENTRY" || fail "rootfs hosts changed with no bind mount"
   bound=yes
   unpatch_hosts
   for f in "$HOSTS_SYSTEM" "$HOSTS_JAIL" "$T/hidden"; do
@@ -155,5 +155,56 @@ done
 echo stock >"$TARGET_CONF_LOVEFILM"; echo stock >"$TARGET_CHUNK_LOVEFILM"
 ( do_patch_lovefilm ) >/dev/null && is_lovefilm_patched || fail "lovefilm not patched"
 [ "$(cat "$TARGET_CHUNK_LOVEFILM.bak")" = stock ] || fail "lovefilm backup missing"
+
+# #20: the Ignition app installed as amazon. The network patch must refuse it, the CA must not count
+# as deferred, and Stop must remove the goproxy CA that 0.2.3 pinned into its ca-certs.
+METHOD=ignition
+rm -rf "$TARGET_DIR/bin" "$UPPER_CERT_DIR"
+mkdir -p "$TARGET_CERT_DIR_LOVEFILM" && echo goproxy >"$TARGET_CERT_DIR_LOVEFILM/$OLD_CERT_NAME"
+! ( do_patch ) >/dev/null || fail "network patch went on with the Ignition app"
+! cert_ok || fail "Ignition app counted as a deferred CA pin"
+
+# Start edits the app's own chunk. Two builds name things differently, and only the newer one
+# checks isCuepointPlaylistRequested before the error report.
+for v in 'o dt Ct this.isCuepointPlaylistRequested&&' '$a _l _t '; do
+  set -- $v
+  stock="x;try{if($1=JSON.parse(r),!Ke()($1.error)){return}$1.errorsByResource=$2.convertResourceExceptions($1.errorsByResource),y};case 3:this.videoMaterialType===$3.g.Feature&&${4:-}(re.error(\"cuepointPlaylist is requested but encodedManifest was not returned by PRS\"),n.label=4"
+  want="x;try{if($1=JSON.parse(r),!Ke()($1.error)){return}/*amazoff*/delete $1.cuepointPlaylist,$1.errorsByResource=$2.convertResourceExceptions($1.errorsByResource),y};case 3:/*amazoff:nometric*/!1&&this.videoMaterialType===$3.g.Feature&&${4:-}(re.error(\"cuepointPlaylist is requested but encodedManifest was not returned by PRS\"),n.label=4"
+  printf '%s\n' "$stock" >"$TARGET_CHUNK_LOVEFILM"
+  printf '%s' "--plugin=com.amazon.ignition.app.stark" >"$TARGET_CONF_LOVEFILM"   # no final newline
+  echo goproxy >"$TARGET_CERT_DIR_LOVEFILM/$OLD_CERT_NAME"
+  ( do_patch_ignition ) >/dev/null && is_ignition_patched || fail "Ignition not patched ($1)"
+  [ ! -f "$TARGET_CERT_DIR_LOVEFILM/$OLD_CERT_NAME" ] || fail "Start left the goproxy CA ($1)"
+  ( do_patch_ignition ) >/dev/null || fail "second Start failed ($1)"
+  [ "$(cat "$TARGET_CHUNK_LOVEFILM")" = "$want" ] || fail "chunk edit wrong or repeated ($1): $(cat "$TARGET_CHUNK_LOVEFILM")"
+  [ "$(cat "$TARGET_CONF_LOVEFILM")" = "--plugin=com.amazon.ignition.app.stark
+$IGN_FLAG" ] || fail "config wrong ($1): $(cat "$TARGET_CONF_LOVEFILM")"
+  ( do_unpatch_ignition ) >/dev/null
+  [ "$(cat "$TARGET_CHUNK_LOVEFILM")" = "$stock" ] || fail "Stop didn't restore the chunk ($1)"
+  [ "$(cat "$TARGET_CONF_LOVEFILM")" = "--plugin=com.amazon.ignition.app.stark" ] || fail "Stop didn't restore the config ($1)"
+  ! is_ignition_patched || fail "patched after Stop ($1)"
+done
+
+# Without the error-report anchor, Start still removes the ad list.
+stock='o.errorsByResource=dt.convertResourceExceptions(o.errorsByResource)'
+printf '%s\n' "$stock" >"$TARGET_CHUNK_LOVEFILM"
+( do_patch_ignition ) >/dev/null && is_ignition_patched || fail "Start needs the error-report anchor"
+# Any Stop turns validation back on, even one that took the network path after detection changed.
+METHOD=amazon; ( do_unpatch ) >/dev/null; METHOD=ignition
+! ignition_flag_on || fail "network Stop left signature validation off"
+( do_unpatch_ignition ) >/dev/null
+
+# A build without the anchor, or with it twice, stays untouched.
+for stock in "x;nothing here" "$stock$stock"; do
+  printf '%s\n' "$stock" >"$TARGET_CHUNK_LOVEFILM"
+  ! ( do_patch_ignition ) >/dev/null || fail "Start went on with $(echo "$stock" | head -c 20)"
+  [ "$(cat "$TARGET_CHUNK_LOVEFILM")" = "$stock" ] || fail "unmatched chunk changed"
+done
+
+# Root doesn't write through a link the app's user planted.
+echo keep >"$T/victim"; mv "$TARGET_CONF_LOVEFILM" "$T/conf"; ln -s "$T/victim" "$TARGET_CONF_LOVEFILM"
+printf '%s\n' "$stock" >"$TARGET_CHUNK_LOVEFILM"
+! ( do_patch_ignition ) >/dev/null && [ "$(cat "$T/victim")" = keep ] || fail "Start wrote through a symlinked config"
+rm "$TARGET_CONF_LOVEFILM"; mv "$T/conf" "$TARGET_CONF_LOVEFILM"
 
 echo "hosts_test: ok"

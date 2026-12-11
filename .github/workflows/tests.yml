@@ -25,5 +25,14 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/r:ro" -w /r busybox:1.36.1@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662 \
             sh development/amazon/hosts_test.sh
 
+      # webOS 3 TVs can ship busybox older than 1.20, whose grep -x never matches and whose bare mktemp prints nothing.
+      - name: Test the helpers in busybox 1.16.1
+        run: |
+          mkdir -p "$RUNNER_TEMP/bb"
+          curl -sSfL -o "$RUNNER_TEMP/bb/busybox" https://busybox.net/downloads/binaries/1.16.1/busybox-x86_64
+          echo "99bb0039936498a75391e7a4b4e504d5858ae2ca21654adf3eaae09aaa111321  $RUNNER_TEMP/bb/busybox" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bb/busybox" && "$RUNNER_TEMP/bb/busybox" --install -s "$RUNNER_TEMP/bb"
+          PATH="$RUNNER_TEMP/bb" "$RUNNER_TEMP/bb/sh" development/amazon/hosts_test.sh
+
       - name: Check the patched bundle hashes
         run: sh development/amazon/prepareRelease.sh
