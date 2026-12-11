@@ -249,7 +249,7 @@ IGN_UNDO='s/\/\*amazoff\*\/delete [A-Za-z0-9_$]*\.cuepointPlaylist,//g;s/\/\*ama
 
 ignition_chunk_patched() { grep -qF "$IGN_MARK" "$TARGET_CHUNK_LOVEFILM" 2>/dev/null; }
 ignition_flag_on() { grep -qxF -- "$IGN_FLAG" "$TARGET_CONF_LOVEFILM" 2>/dev/null; }
-is_ignition_patched() { ignition_chunk_patched && ignition_flag_on; }
+is_ignition_patched() { ignition_chunk_patched; }   # test build: validation stays on
 
 count_marks() { awk -v m="$1" '{ while ((i = index($0, m)) > 0) { n++; $0 = substr($0, i + length(m)) } } END { print n + 0 }' "$2"; }
 
@@ -293,12 +293,7 @@ do_patch_ignition() {
       return 1
     fi
   fi
-  if ! ignition_flag_on; then
-    # Ignition reads one argument per line, so don't glue the flag onto a last line without a newline.
-    [ -z "$(tail -c 1 "$TARGET_CONF_LOVEFILM")" ] || echo >>"$TARGET_CONF_LOVEFILM"
-    echo "$IGN_FLAG" >>"$TARGET_CONF_LOVEFILM" || return 1
-    log "turned off script signature validation"
-  fi
+  # Test build for #20: leave script signature validation on, to see whether Ignition loads the edited chunk.
   log "Successfully patched"
 }
 
@@ -356,6 +351,8 @@ patch_status_log() {
   if [ "$TARGET_APP_NAME" = "$APP_NAME_AMAZON" ]; then
     if ignition_app; then
       log "Ignition app: chunk $(ignition_chunk_patched && echo patched || echo unpatched), signature validation $(ignition_flag_on && echo off || echo on)"
+      log "chunk: $(ls -l "$TARGET_CHUNK_LOVEFILM" 2>&1)"
+      log "chunk sha256: $(sha256sum "$TARGET_CHUNK_LOVEFILM" 2>/dev/null | cut -d' ' -f1)"
       ignition_chunk_patched || ! ignition_flag_on ||
         log "WARNING: the chunk lost its patch (app updated?) but signature validation is still off. Press Start or Stop."
     elif cert_pinned; then

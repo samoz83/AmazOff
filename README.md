@@ -19,7 +19,7 @@ AmazOff requires **[Homebrew Channel](https://www.webosbrew.org/)** to be presen
 
 ## What's new since upstream 0.2.3
 
-Version 0.3.6, compared with upstream 0.2.3. [CHANGELOG.md](CHANGELOG.md) has the full list.
+Version 0.3.8, compared with upstream 0.2.3. [CHANGELOG.md](CHANGELOG.md) has the full list.
 
 - Amazon's current player bundles (mid-November 2026). AmazOff patches each route's bundle separately and checks it by hash.
 - TLS checks stay on. AmazOff pins its own CA, valid only for the player bundle host, instead of the goproxy CA and `disable-ssl-cert`.
