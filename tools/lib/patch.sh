@@ -205,6 +205,7 @@ do_patch_lovefilm() {
   for f in "$CONFIGS_DIR/ignition-config.txt" "$PATCHER_RESOURCES_DIR/patch/chunk-0.js" \
            "$TARGET_CONF_LOVEFILM" "$TARGET_CHUNK_LOVEFILM"; do
     [ -f "$f" ] || die "Missing $f"
+    no_link "$f" || die "Not patching through a symlink"
   done
   rm -f "$TARGET_CERT_DIR_LOVEFILM/$OLD_CERT_NAME" 2>/dev/null || true
   patch_lovefilm_conf
@@ -237,20 +238,28 @@ do_unpatch_lovefilm() {
 }
 
 # The Ignition app installed as amazon (#20). Start edits the app's own chunk, so it works across
-# app versions while the anchor stays. Stop removes exactly what Start inserted, so no backup is kept.
+# app versions while the anchors stay. Stop removes exactly what Start inserted, so no backup is kept.
 IGN_MARK='/*amazoff*/'
 IGN_FLAG='--no-script-signature-validation'   # the app rejects a chunk that no longer matches Amazon's signature
 # Where the player parses the playback resource: delete its ad list before the player reads it.
 IGN_RE='\([A-Za-z_$][A-Za-z0-9_$]*\)\.errorsByResource=\([A-Za-z_$][A-Za-z0-9_$]*\)\.convertResourceExceptions(\1\.errorsByResource)'
+# Without the ad list the player logs an error and sends Amazon a VAST_MANIFEST_DOWNLOAD_ERROR metric; skip it.
+IGN_METRIC_RE='this\.videoMaterialType===[^&]*&&\(this\.isCuepointPlaylistRequested&&\)\{0,1\}([A-Za-z_$][A-Za-z0-9_$]*\.error("cuepointPlaylist is requested but encodedManifest was not returned'
+IGN_UNDO='s/\/\*amazoff\*\/delete [A-Za-z0-9_$]*\.cuepointPlaylist,//g;s/\/\*amazoff:nometric\*\/!1&&//g'
 
 ignition_chunk_patched() { grep -qF "$IGN_MARK" "$TARGET_CHUNK_LOVEFILM" 2>/dev/null; }
-is_ignition_patched() {
-  ignition_chunk_patched && grep -qxF -- "$IGN_FLAG" "$TARGET_CONF_LOVEFILM" 2>/dev/null
-}
+ignition_flag_on() { grep -qxF -- "$IGN_FLAG" "$TARGET_CONF_LOVEFILM" 2>/dev/null; }
+is_ignition_patched() { ignition_chunk_patched && ignition_flag_on; }
+
+count_marks() { awk -v m="$1" '{ while ((i = index($0, m)) > 0) { n++; $0 = substr($0, i + length(m)) } } END { print n + 0 }' "$2"; }
+
+# The app's user can write these dirs, and root must not write through a link it planted.
+no_link() { [ ! -L "$1" ] || { log "WARNING: $1 is a symlink, not touching it"; return 1; }; }
 
 # Writes the output of "$@" (which reads $f) back into $f, keeping its owner and mode.
 rewrite_file() {
   f="$1"; shift
+  no_link "$f" || return 1
   tmp="$(mktemp)" || return 1
   "$@" "$f" >"$tmp" && cat "$tmp" >"$f"
   rc=$?; rm -f "$tmp"; return $rc
@@ -259,25 +268,32 @@ rewrite_file() {
 do_patch_ignition() {
   require_root
   log "patching target=$TARGET_DIR (Ignition app)"
+  rm -f "$TARGET_CERT_DIR_LOVEFILM/$OLD_CERT_NAME" 2>/dev/null   # 0.2.3's goproxy CA, see do_unpatch
   for f in "$TARGET_CHUNK_LOVEFILM" "$TARGET_CONF_LOVEFILM"; do
     [ -f "$f" ] || die "Missing $f"
+    no_link "$f" || return 1
   done
   if ignition_chunk_patched; then
     log "chunk already patched"
   else
-    tmp="$(mktemp)" || return 1
-    sed "s/$IGN_RE/\/*amazoff*\/delete \1.cuepointPlaylist,&/g" "$TARGET_CHUNK_LOVEFILM" >"$tmp"
-    n="$(awk '{ n += gsub(/\/\*amazoff\*\//, "") } END { print n + 0 }' "$tmp")"
-    if [ "$n" != 1 ]; then
-      rm -f "$tmp"
-      log "ERROR: this Prime Video's player doesn't match the patch ($n matches, want 1); nothing changed"
+    c="$TARGET_CHUNK_LOVEFILM" new="$(mktemp)" && orig="$(mktemp)" || return 1
+    # Write only an edit that matched once and that Stop's undo turns back into the original.
+    if sed "s/$IGN_RE/\/*amazoff*\/delete \1.cuepointPlaylist,&/g" "$c" >"$new" &&
+      n="$(count_marks "$IGN_MARK" "$new")" && [ "$n" = 1 ] &&
+      sed "s/$IGN_METRIC_RE/\/*amazoff:nometric*\/!1\&\&&/g" "$new" >"$orig" &&
+      if [ "$(count_marks '/*amazoff:nometric*/' "$orig")" = 1 ]; then cat "$orig" >"$new"; else
+        log "WARNING: couldn't turn off the missing-ad-list error report in this player"; fi &&
+      sed "$IGN_UNDO" "$new" >"$orig" && cmp -s "$orig" "$c"; then
+      cat "$new" >"$c" || { cat "$orig" >"$c"; rm -f "$new" "$orig"; log "ERROR: could not write $c"; return 1; }
+      rm -f "$new" "$orig"
+      log "patched chunk"
+    else
+      rm -f "$new" "$orig"
+      log "ERROR: this Prime Video's player doesn't match the patch (${n:-?} matches, want 1); nothing changed"
       return 1
     fi
-    cat "$tmp" >"$TARGET_CHUNK_LOVEFILM" || { rm -f "$tmp"; return 1; }
-    rm -f "$tmp"
-    log "patched chunk"
   fi
-  if ! grep -qxF -- "$IGN_FLAG" "$TARGET_CONF_LOVEFILM"; then
+  if ! ignition_flag_on; then
     # Ignition reads one argument per line, so don't glue the flag onto a last line without a newline.
     [ -z "$(tail -c 1 "$TARGET_CONF_LOVEFILM")" ] || echo >>"$TARGET_CONF_LOVEFILM"
     echo "$IGN_FLAG" >>"$TARGET_CONF_LOVEFILM" || return 1
@@ -290,14 +306,10 @@ do_unpatch_ignition() {
   require_root
   log "unpatch started: target=$TARGET_DIR (Ignition app)"
   if ignition_chunk_patched; then
-    rewrite_file "$TARGET_CHUNK_LOVEFILM" sed 's/\/\*amazoff\*\/delete [A-Za-z0-9_$]*\.cuepointPlaylist,//g' &&
-      log "restored chunk" || log "WARNING: could not restore $TARGET_CHUNK_LOVEFILM"
+    rewrite_file "$TARGET_CHUNK_LOVEFILM" sed "$IGN_UNDO" || die "could not restore $TARGET_CHUNK_LOVEFILM"
+    log "restored chunk"
   fi
-  if grep -qxF -- "$IGN_FLAG" "$TARGET_CONF_LOVEFILM" 2>/dev/null; then
-    rewrite_file "$TARGET_CONF_LOVEFILM" awk -v l="$IGN_FLAG" '$0 != l' &&
-      log "turned script signature validation back on" || log "WARNING: could not restore $TARGET_CONF_LOVEFILM"
-  fi
-  # Leftovers of the network patch, which 0.2.3 to 0.3.6 applied to this app.
+  # Removes the flag, and the network patch's leftovers from 0.2.3 to 0.3.6.
   do_unpatch
 }
 
@@ -321,6 +333,12 @@ do_unpatch() {
     rm -f "$TARGET_DIR/default_config.json.bak" 2>/dev/null || true
     log "restored default_config"
   fi
+  # Here, not in do_unpatch_ignition, so every Stop turns it back on, whatever METHOD says.
+  if [ "$METHOD" != "$APP_NAME_LOVEFILM" ] && ignition_flag_on; then
+    rewrite_file "$TARGET_CONF_LOVEFILM" awk -v l="$IGN_FLAG" '$0 != l' ||
+      die "could not turn script signature validation back on in $TARGET_CONF_LOVEFILM"
+    log "turned script signature validation back on"
+  fi
   # Last, because it's the step that can die, for example when our entry is in a read-only layer.
   unpatch_hosts
   log "Successfully unpatched"
@@ -337,7 +355,9 @@ patch_status_log() {
   done
   if [ "$TARGET_APP_NAME" = "$APP_NAME_AMAZON" ]; then
     if ignition_app; then
-      log "Ignition app: chunk $(ignition_chunk_patched && echo patched || echo unpatched), signature validation $(grep -qxF -- "$IGN_FLAG" "$TARGET_CONF_LOVEFILM" && echo off || echo on)"
+      log "Ignition app: chunk $(ignition_chunk_patched && echo patched || echo unpatched), signature validation $(ignition_flag_on && echo off || echo on)"
+      ignition_chunk_patched || ! ignition_flag_on ||
+        log "WARNING: the chunk lost its patch (app updated?) but signature validation is still off. Press Start or Stop."
     elif cert_pinned; then
       log "CA in place"
     elif cert_deferred; then
