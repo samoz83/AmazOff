@@ -24,6 +24,16 @@ cert_deferred() {
   [ ! -d "$TARGET_CERT_DIR" ] && [ ! -d "$UPPER_CERT_DIR" ] && ! ignition_app
 }
 
+# True when file $1 has a line equal to any of the other arguments. Not grep -x: in busybox
+# before 1.20 it never matches, which left the signature flag on after Stop.
+has_line() {
+  _hf="$1"; shift
+  for _hl; do
+    awk -v l="$_hl" '$0 == l { f = 1; exit } END { exit !f }' "$_hf" 2>/dev/null && return 0
+  done
+  return 1
+}
+
 # Returns 1 only when pinning fails. With nowhere to pin yet it returns 0, so Start goes on and the monitor pins later.
 patch_cert_pin() {
   d="$TARGET_CERT_DIR"
@@ -88,9 +98,9 @@ unpatch_hosts(){
 # ponytail: rootfs layer only; HBC's layer is /tmp/hosts and gone at reboot.
 unpatch_rootfs_hosts() {
   grep -q ' /etc/hosts ' /proc/mounts 2>/dev/null || return 0
-  root="$(mktemp -d)" || return 0
+  root="$(mktemp -d "${TMPDIR:-/tmp}/amazoff.XXXXXX")" || return 0
   mount --bind / "$root" 2>/dev/null || { rmdir "$root"; return 0; }
-  if grep -qxF -e "$HOST_ENTRY" -e "$HOST_ENTRY_V6" "$root/etc/hosts" 2>/dev/null; then
+  if has_line "$root/etc/hosts" "$HOST_ENTRY" "$HOST_ENTRY_V6"; then
     # Read-only rootfs (e.g. C4 on webOS 10.3.1) can't hold our entry anyway; don't let die abort Stop.
     ( unpatch_hosts_helper "$root/etc/hosts" ) >/dev/null && log "Unpatched rootfs hosts"
   fi
@@ -105,7 +115,7 @@ writable_system_hosts() {
   # printf, not `:`: a redirect error on a special builtin exits busybox ash.
   printf '' 2>/dev/null >>"$HOSTS_SYSTEM" && return 0
   # A fresh mktemp file, not one in /tmp/patcher: another user could have created that dir first.
-  h="$(mktemp)" && cat "$HOSTS_SYSTEM" >"$h" && chmod 644 "$h" && mount --bind "$h" "$HOSTS_SYSTEM" &&
+  h="$(mktemp "${TMPDIR:-/tmp}/amazoff.XXXXXX")" && cat "$HOSTS_SYSTEM" >"$h" && chmod 644 "$h" && mount --bind "$h" "$HOSTS_SYSTEM" &&
     log "Mounted a writable copy over $HOSTS_SYSTEM"
 }
 
@@ -130,9 +140,9 @@ patch_hosts_helper() {
 unpatch_hosts_helper() {
   f="$1"
   # If there's nothing to remove, don't write, so Stop and rollback get past a read-only or missing file.
-  grep -qxF -e "$HOST_ENTRY" -e "$HOST_ENTRY_V6" "$f" 2>/dev/null || return 0
+  has_line "$f" "$HOST_ENTRY" "$HOST_ENTRY_V6" || return 0
 
-  tmp="$(mktemp)" || die "mktemp failed"
+  tmp="$(mktemp "${TMPDIR:-/tmp}/amazoff.XXXXXX")" || die "mktemp failed"
   awk -v l4="$HOST_ENTRY" -v l6="$HOST_ENTRY_V6" '$0 != l4 && $0 != l6 { print }' "$f" >"$tmp" || die "write tmp failed: $tmp"
   cat "$tmp" > "$f" || { rm -f "$tmp"; die "replace failed: $f"; }
   rm -f "$tmp"
@@ -163,7 +173,7 @@ cert_ok() {
 # Without the ::1 line, an IPv6 lookup can still reach the real CDN.
 hosts_patched() {
   for f in "$HOSTS_SYSTEM" "$HOSTS_JAIL"; do
-    grep -qxF "$HOST_ENTRY" "$f" 2>/dev/null && grep -qxF "$HOST_ENTRY_V6" "$f" 2>/dev/null || return 1
+    has_line "$f" "$HOST_ENTRY" && has_line "$f" "$HOST_ENTRY_V6" || return 1
   done
 }
 
@@ -248,7 +258,7 @@ IGN_METRIC_RE='this\.videoMaterialType===[^&]*&&\(this\.isCuepointPlaylistReques
 IGN_UNDO='s/\/\*amazoff\*\/delete [A-Za-z0-9_$]*\.cuepointPlaylist,//g;s/\/\*amazoff:nometric\*\/!1&&//g'
 
 ignition_chunk_patched() { grep -qF "$IGN_MARK" "$TARGET_CHUNK_LOVEFILM" 2>/dev/null; }
-ignition_flag_on() { grep -qxF -- "$IGN_FLAG" "$TARGET_CONF_LOVEFILM" 2>/dev/null; }
+ignition_flag_on() { has_line "$TARGET_CONF_LOVEFILM" "$IGN_FLAG"; }
 is_ignition_patched() { ignition_chunk_patched && ignition_flag_on; }
 
 count_marks() { awk -v m="$1" '{ while ((i = index($0, m)) > 0) { n++; $0 = substr($0, i + length(m)) } } END { print n + 0 }' "$2"; }
@@ -260,7 +270,7 @@ no_link() { [ ! -L "$1" ] || { log "WARNING: $1 is a symlink, not touching it"; 
 rewrite_file() {
   f="$1"; shift
   no_link "$f" || return 1
-  tmp="$(mktemp)" || return 1
+  tmp="$(mktemp "${TMPDIR:-/tmp}/amazoff.XXXXXX")" || return 1
   "$@" "$f" >"$tmp" && cat "$tmp" >"$f"
   rc=$?; rm -f "$tmp"; return $rc
 }
@@ -276,7 +286,7 @@ do_patch_ignition() {
   if ignition_chunk_patched; then
     log "chunk already patched"
   else
-    c="$TARGET_CHUNK_LOVEFILM" new="$(mktemp)" && orig="$(mktemp)" || return 1
+    c="$TARGET_CHUNK_LOVEFILM" new="$(mktemp "${TMPDIR:-/tmp}/amazoff.XXXXXX")" && orig="$(mktemp "${TMPDIR:-/tmp}/amazoff.XXXXXX")" || return 1
     # Write only an edit that matched once and that Stop's undo turns back into the original.
     if sed "s/$IGN_RE/\/*amazoff*\/delete \1.cuepointPlaylist,&/g" "$c" >"$new" &&
       n="$(count_marks "$IGN_MARK" "$new")" && [ "$n" = 1 ] &&

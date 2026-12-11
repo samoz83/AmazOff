@@ -1,9 +1,9 @@
 #!/bin/sh
 # Tests the hosts-file and CA pin helpers in tools/lib/patch.sh against a temp tree. Run from anywhere.
-set -eu
+set -e -u   # not -eu: busybox before 1.20 rejects combined flags
 
 ROOT_DIR="$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)"
-T="$(mktemp -d)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/amazoff.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 
 CERT_DIR="$T" TARGET_DIR="$T" TARGET_APP_NAME=amazon METHOD=amazon APP_NAME_AMAZON=amazon APP_NAME_LOVEFILM=lovefilm
@@ -27,9 +27,9 @@ before="$(cat "$HOSTS_SYSTEM")"
 patch_hosts
 patch_hosts
 hosts_patched || fail "entry missing after patch"
-[ "$(grep -cxF "$HOST_ENTRY" "$HOSTS_SYSTEM")" = 1 ] || fail "patch is not idempotent"
-grep -qxF "$HOST_ENTRY_V6" "$HOSTS_JAIL" || fail "v6 entry missing in new jail file"
-grep -vxF "$HOST_ENTRY_V6" "$HOSTS_JAIL" >"$T/j" && cat "$T/j" >"$HOSTS_JAIL"
+[ "$(awk -v l="$HOST_ENTRY" '$0 == l { n++ } END { print n + 0 }' "$HOSTS_SYSTEM")" = 1 ] || fail "patch is not idempotent"
+has_line "$HOSTS_JAIL" "$HOST_ENTRY_V6" || fail "v6 entry missing in new jail file"
+awk -v l="$HOST_ENTRY_V6" '$0 != l' "$HOSTS_JAIL" >"$T/j" && cat "$T/j" >"$HOSTS_JAIL"
 ! hosts_patched || fail "patched state accepted without the v6 entry"
 patch_hosts
 hosts_patched || fail "v6 entry not restored"
@@ -63,7 +63,7 @@ unpatch_hosts
 mount() { return 1; }
 chmod a-w "$HOSTS_SYSTEM"
 ( patch_hosts ) || fail "patch died when the mount failed"
-grep -qxF "$HOST_ENTRY" "$HOSTS_JAIL" || fail "jail not patched when the mount failed"
+has_line "$HOSTS_JAIL" "$HOST_ENTRY" || fail "jail not patched when the mount failed"
 chmod u+w "$HOSTS_SYSTEM"
 
 # CA pin. webOS 11 at boot: no bin/certs and no overlay upper dir. Start must not die, and the
@@ -130,7 +130,7 @@ rm -f "$T/default_config.json.bak"; echo stock >"$T/default_config.json"
   umount() { cp "$1/etc/hosts" "$T/hidden" && rm -r "$1/etc" && : >"$T/released"; }
   # No table mounted over /etc/hosts: nothing hidden to clean.
   unpatch_rootfs_hosts
-  grep -qxF "$HOST_ENTRY" "$T/hidden" || fail "rootfs hosts changed with no bind mount"
+  has_line "$T/hidden" "$HOST_ENTRY" || fail "rootfs hosts changed with no bind mount"
   bound=yes
   unpatch_hosts
   for f in "$HOSTS_SYSTEM" "$HOSTS_JAIL" "$T/hidden"; do
